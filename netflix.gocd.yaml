@@ -1,0 +1,49 @@
+
+format_version: 10
+
+pipelines:
+  Netflix-Deployment:
+    group: DevOps
+
+    materials:
+      netflix-code:
+        git: https://github.com/jatothvinod/jenkins-java-project-1.git
+        branch: master
+
+    stages:
+      - Build:
+          clean_workspace: true
+          jobs:
+            Build-Job:
+              tasks:
+                - exec:
+                    command: mvn
+                    arguments:
+                      - clean
+                      - package
+
+      - Deploy:
+          jobs:
+            Deploy-Job:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - |
+                        set -e
+
+                        WAR="target/NETFLIX-1.2.2.war"
+
+                        if [ ! -f "$WAR" ]; then
+                          echo "WAR file not found: $WAR"
+                          exit 1
+                        fi
+
+                        echo "Deploying Netflix application"
+
+                        sudo cp "$WAR" /var/lib/tomcat10/webapps/NETFLIX-1.2.2.war
+
+                        sudo systemctl restart tomcat10
+
+                        echo "Netflix deployment completed"
