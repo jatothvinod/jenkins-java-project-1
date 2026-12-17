@@ -11,8 +11,25 @@ pipelines:
         branch: master
 
     stages:
-      - Build:
+
+      # STAGE 1: CHECKOUT
+      - Checkout:
           clean_workspace: true
+          jobs:
+            Checkout-Job:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - |
+                        echo "Checking GitHub source code"
+                        pwd
+                        git rev-parse --short HEAD
+                        ls -la
+
+      # STAGE 2: BUILD
+      - Build:
           jobs:
             Build-Job:
               tasks:
@@ -21,7 +38,66 @@ pipelines:
                     arguments:
                       - clean
                       - package
+                      - -DskipTests
 
+              artifacts:
+                - build:
+                    source: target/*.war
+                    destination: war
+
+      # STAGE 3: TEST
+      - Test:
+          jobs:
+            Test-Job:
+              tasks:
+                - exec:
+                    command: mvn
+                    arguments:
+                      - test
+
+      # STAGE 4: DOCKER BUILD
+      - Docker-Build:
+          jobs:
+            Docker-Build-Job:
+              tasks:
+                - fetch:
+                    artifact_origin: gocd
+                    pipeline: Netflix-Deployment
+                    stage: Build
+                    job: Build-Job
+                    source: war
+                    destination: war
+
+                - exec:
+                    command: docker
+                    arguments:
+                      - build
+                      - -t
+                      - "${DOCKERHUB_USERNAME}/netflix-app:${GO_PIPELINE_LABEL}"
+                      - .
+
+      # STAGE 5: DOCKER PUSH
+      - Docker-Push:
+          jobs:
+            Docker-Push-Job:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - |
+                        set -e
+
+                        echo "$DOCKERHUB_TOKEN" | docker login \
+                          --username "$DOCKERHUB_USERNAME" \
+                          --password-stdin
+
+                        docker push \
+                          "$DOCKERHUB_USERNAME/netflix-app:$GO_PIPELINE_LABEL"
+
+                        docker logout
+
+      # STAGE 6: DEPLOY
       - Deploy:
           jobs:
             Deploy-Job:
@@ -33,17 +109,44 @@ pipelines:
                       - |
                         set -e
 
-                        WAR="target/NETFLIX-1.2.2.war"
+                        IMAGE="$DOCKERHUB_USERNAME/netflix-app:$GO_PIPELINE_LABEL"
 
-                        if [ ! -f "$WAR" ]; then
-                          echo "WAR file not found: $WAR"
-                          exit 1
-                        fi
+                        docker pull "$IMAGE"
 
-                        echo "Deploying Netflix application"
+                        docker rm -f netflix-app || true
 
-                        sudo cp "$WAR" /var/lib/tomcat10/webapps/NETFLIX-1.2.2.war
+                        docker run -d \
+                          --name netflix-app \
+                          -p 8080:8080 \
+                          --restart unless-stopped \
+                          "$IMAGE"
 
-                        sudo systemctl restart tomcat10
+                        echo "Netflix application deployed"
 
-                        echo "Netflix deployment completed"
+      # STAGE 7: VERIFY
+      - Verify:
+          jobs:
+            Verify-Job:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - |
+                        set -e
+
+                        echo "Checking application health"
+
+                        for i in {1..12}; do
+                          if curl -fsS http://localhost:8080/ >/dev/null; then
+                            echo "Application is responding"
+                            exit 0
+                          fi
+
+                          echo "Waiting for application..."
+                          sleep 5
+                        done
+
+                        echo "Application health check failed"
+                        docker logs netflix-app
+                        exit 1
